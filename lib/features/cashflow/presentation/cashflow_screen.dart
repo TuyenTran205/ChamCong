@@ -165,26 +165,9 @@ class _CashflowScreenState extends ConsumerState<CashflowScreen> {
     }
 
     final catMap = {for (final c in categories) c.id: c};
-    final filtered = transactions.where((tx) {
-      final cat = catMap[tx.categoryId];
-      switch (_filter) {
-        case _CashflowFilter.all:
-          return true;
-        case _CashflowFilter.fixed:
-          return tx.source == TransactionSource.fixedBill ||
-              cat?.groupType == CategoryGroup.fixed;
-        case _CashflowFilter.daily:
-          return tx.type == TransactionType.expense &&
-              tx.source != TransactionSource.fixedBill &&
-              cat?.groupType != CategoryGroup.fixed;
-        case _CashflowFilter.workTag:
-          return tx.isWorkRelated;
-        case _CashflowFilter.savings:
-          return tx.type == TransactionType.savingsTransfer;
-        case _CashflowFilter.income:
-          return tx.type == TransactionType.income;
-      }
-    }).toList();
+    final filtered = _filterTransactions(transactions, catMap, _filter);
+    const previewLimit = 5;
+    final previewItems = filtered.take(previewLimit).toList();
 
     final paidFixedCount = fixedRecords.where((r) => r.isPaid).length;
 
@@ -424,7 +407,7 @@ class _CashflowScreenState extends ConsumerState<CashflowScreen> {
         ),
         const SizedBox(height: 12),
 
-        // Transactions Ledger Card (filters docked inside header so context is crystal clear)
+        // Transactions Ledger Card (shows up to 5 latest + button to open full searchable sheet)
         GlassCard(
           padding: const EdgeInsets.symmetric(vertical: 14),
           child: Column(
@@ -435,76 +418,65 @@ class _CashflowScreenState extends ConsumerState<CashflowScreen> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        'Sổ thu – chi tháng',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: glass.foreground,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Sổ thu – chi tháng',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: glass.foreground,
+                            ),
+                          ),
+                          Text(
+                            filtered.length > previewLimit
+                                ? 'Hiện $previewLimit/${filtered.length} khoản mới nhất · Vuốt trái xoá'
+                                : '${filtered.length} khoản · Vuốt trái xoá',
+                            style: TextStyle(fontSize: 12, color: glass.muted),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      '${filtered.length} khoản · Vuốt trái xoá',
-                      style: TextStyle(fontSize: 12, color: glass.muted),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => _openFullLedgerSheet(cycle.id),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: glass.primaryLight,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(LucideIcons.search, size: 13, color: glass.primary),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Tất cả (${filtered.length})',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: glass.primary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 10),
-              SizedBox(
-                height: 34,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  children: [
-                    for (final (f, label) in [
-                      (_CashflowFilter.all, 'Tất cả'),
-                      (_CashflowFilter.daily, 'Chi hàng ngày'),
-                      (_CashflowFilter.fixed, 'Cố định tháng'),
-                      (_CashflowFilter.workTag, 'Tag: Đi làm'),
-                      (_CashflowFilter.savings, 'Tiết kiệm'),
-                      (_CashflowFilter.income, 'Thu nhập'),
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Material(
-                          color: _filter == f ? glass.primary : glass.glassSurface,
-                          borderRadius: BorderRadius.circular(999),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(999),
-                            onTap: () => setState(() => _filter = f),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(999),
-                                border: _filter == f
-                                    ? null
-                                    : Border.all(color: glass.borderStrong, width: 1),
-                              ),
-                              child: Text(
-                                label,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: _filter == f
-                                      ? glass.primaryForeground
-                                      : glass.foreground,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+              _CashflowFilterStrip(
+                selected: _filter,
+                onSelected: (f) => setState(() => _filter = f),
               ),
               const SizedBox(height: 8),
-              if (filtered.isEmpty)
+              if (previewItems.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                   child: Center(
@@ -515,88 +487,39 @@ class _CashflowScreenState extends ConsumerState<CashflowScreen> {
                   ),
                 )
               else
-                ...filtered.map((tx) {
-                  final cat = catMap[tx.categoryId];
-                  final isIncome = tx.type == TransactionType.income;
-                  final isSavings = tx.type == TransactionType.savingsTransfer;
-                  final amountText = isIncome
-                      ? AppFormatters.formatVnd(tx.amount, showPlus: true)
-                      : (isSavings
-                          ? AppFormatters.formatVnd(tx.amount)
-                          : '-${AppFormatters.formatVnd(tx.amount)}');
-                  return SwipeToDeleteTile(
-                    itemKey: ValueKey('tx_${tx.id}'),
-                    itemTitle: tx.title,
-                    confirmMessage:
-                        'Khoản "${tx.title}" (${AppFormatters.formatVnd(tx.amount)}) sẽ bị xoá khỏi tháng này.',
+                ...previewItems.map(
+                  (tx) => _CashflowTransactionTile(
+                    tx: tx,
+                    category: catMap[tx.categoryId],
+                    cycleId: cycle.id,
                     onDelete: () =>
                         ref.read(cashflowRepositoryProvider).deleteTransaction(tx.id),
-                    child: InkWell(
-                      onTap: () => showTransactionSheet(
-                        context: context,
-                        cycleId: cycle.id,
-                        existing: tx,
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: (isIncome || isSavings) ? glass.successBg : glass.primaryLight,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(
-                                categoryIconFromKey(cat?.iconKey ?? 'receipt'),
-                                size: 17,
-                                color: (isIncome || isSavings) ? glass.success : glass.primary,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    tx.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w500,
-                                      color: glass.foreground,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 1),
-                                  Text(
-                                    '${cat?.name ?? 'Khác'} · ${AppFormatters.formatDayMonth(tx.occurredAt)}${tx.isWorkRelated ? ' · Đi làm' : ''}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 12, color: glass.muted),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              amountText,
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: (isIncome || isSavings)
-                                    ? glass.success
-                                    : glass.foreground,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ],
+                  ),
+                ),
+              if (filtered.length > previewLimit) ...[
+                Divider(height: 1, color: glass.border),
+                InkWell(
+                  onTap: () => _openFullLedgerSheet(cycle.id),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 2),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          'Xem toàn bộ ${filtered.length} khoản & Tìm kiếm',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: glass.primary,
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 6),
+                        Icon(LucideIcons.arrowRight, size: 15, color: glass.primary),
+                      ],
                     ),
-                  );
-                }),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -610,6 +533,369 @@ class _CashflowScreenState extends ConsumerState<CashflowScreen> {
         const SizedBox(height: 12),
         MonthlyTrendBarChartCard(points: trends),
       ],
+    );
+  }
+
+  Future<void> _openFullLedgerSheet(String cycleId) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _FullCashflowLedgerSheet(
+        cycleId: cycleId,
+        initialFilter: _filter,
+      ),
+    );
+  }
+}
+
+List<CashTransaction> _filterTransactions(
+  List<CashTransaction> transactions,
+  Map<String, CategoryItem> catMap,
+  _CashflowFilter filter, {
+  String query = '',
+}) {
+  final q = query.trim().toLowerCase();
+  return transactions.where((tx) {
+    final cat = catMap[tx.categoryId];
+    final matchesGroup = switch (filter) {
+      _CashflowFilter.all => true,
+      _CashflowFilter.fixed =>
+        tx.source == TransactionSource.fixedBill || cat?.groupType == CategoryGroup.fixed,
+      _CashflowFilter.daily =>
+        tx.type == TransactionType.expense &&
+            tx.source != TransactionSource.fixedBill &&
+            cat?.groupType != CategoryGroup.fixed,
+      _CashflowFilter.workTag => tx.isWorkRelated,
+      _CashflowFilter.savings => tx.type == TransactionType.savingsTransfer,
+      _CashflowFilter.income => tx.type == TransactionType.income,
+    };
+    if (!matchesGroup) return false;
+    if (q.isEmpty) return true;
+    final catName = (cat?.name ?? '').toLowerCase();
+    return tx.title.toLowerCase().contains(q) ||
+        tx.note.toLowerCase().contains(q) ||
+        catName.contains(q);
+  }).toList();
+}
+
+class _CashflowFilterStrip extends StatelessWidget {
+  final _CashflowFilter selected;
+  final ValueChanged<_CashflowFilter> onSelected;
+
+  const _CashflowFilterStrip({
+    required this.selected,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = context.glass;
+    return SizedBox(
+      height: 34,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        children: [
+          for (final (f, label) in [
+            (_CashflowFilter.all, 'Tất cả'),
+            (_CashflowFilter.daily, 'Chi hàng ngày'),
+            (_CashflowFilter.fixed, 'Cố định tháng'),
+            (_CashflowFilter.workTag, 'Tag: Đi làm'),
+            (_CashflowFilter.savings, 'Tiết kiệm'),
+            (_CashflowFilter.income, 'Thu nhập'),
+          ])
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Material(
+                color: selected == f ? glass.primary : glass.glassSurface,
+                borderRadius: BorderRadius.circular(999),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () => onSelected(f),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      border: selected == f
+                          ? null
+                          : Border.all(color: glass.borderStrong, width: 1),
+                    ),
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: selected == f ? glass.primaryForeground : glass.foreground,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CashflowTransactionTile extends StatelessWidget {
+  final CashTransaction tx;
+  final CategoryItem? category;
+  final String cycleId;
+  final Future<void> Function() onDelete;
+
+  const _CashflowTransactionTile({
+    required this.tx,
+    required this.category,
+    required this.cycleId,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = context.glass;
+    final isIncome = tx.type == TransactionType.income;
+    final isSavings = tx.type == TransactionType.savingsTransfer;
+    final amountText = isIncome
+        ? AppFormatters.formatVnd(tx.amount, showPlus: true)
+        : (isSavings
+            ? AppFormatters.formatVnd(tx.amount)
+            : '-${AppFormatters.formatVnd(tx.amount)}');
+
+    return SwipeToDeleteTile(
+      itemKey: ValueKey('tx_${tx.id}'),
+      itemTitle: tx.title,
+      confirmMessage:
+          'Khoản "${tx.title}" (${AppFormatters.formatVnd(tx.amount)}) sẽ bị xoá khỏi tháng này.',
+      onDelete: onDelete,
+      child: InkWell(
+        onTap: () => showTransactionSheet(
+          context: context,
+          cycleId: cycleId,
+          existing: tx,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: (isIncome || isSavings) ? glass.successBg : glass.primaryLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  categoryIconFromKey(category?.iconKey ?? 'receipt'),
+                  size: 17,
+                  color: (isIncome || isSavings) ? glass.success : glass.primary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tx.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: glass.foreground,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      '${category?.name ?? 'Khác'} · ${AppFormatters.formatDayMonth(tx.occurredAt)}${tx.isWorkRelated ? ' · Đi làm' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: glass.muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                amountText,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: (isIncome || isSavings) ? glass.success : glass.foreground,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FullCashflowLedgerSheet extends ConsumerStatefulWidget {
+  final String cycleId;
+  final _CashflowFilter initialFilter;
+
+  const _FullCashflowLedgerSheet({
+    required this.cycleId,
+    required this.initialFilter,
+  });
+
+  @override
+  ConsumerState<_FullCashflowLedgerSheet> createState() =>
+      _FullCashflowLedgerSheetState();
+}
+
+class _FullCashflowLedgerSheetState
+    extends ConsumerState<_FullCashflowLedgerSheet> {
+  late _CashflowFilter _filter;
+  final _searchCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _filter = widget.initialFilter;
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = context.glass;
+    final transactions = ref.watch(currentTransactionsProvider).value ?? [];
+    final categories = ref.watch(categoriesProvider).value ?? [];
+    final catMap = {for (final c in categories) c.id: c};
+    final filtered = _filterTransactions(
+      transactions,
+      catMap,
+      _filter,
+      query: _searchCtrl.text,
+    );
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.84,
+      minChildSize: 0.52,
+      maxChildSize: 0.95,
+      expand: false,
+      builder: (ctx, scrollController) {
+        return Container(
+          decoration: BoxDecoration(
+            color: glass.isDark
+                ? const Color(0xFF14192D).withValues(alpha: 0.96)
+                : Colors.white.withValues(alpha: 0.95),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            border: Border.all(color: glass.glassBorder, width: 1),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                const SizedBox(height: 10),
+                Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: glass.borderStrong,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Toàn bộ sổ thu – chi tháng',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w600,
+                                color: glass.foreground,
+                              ),
+                            ),
+                            Text(
+                              '${filtered.length} khoản · Vuốt trái xoá · Chạm để sửa',
+                              style: TextStyle(fontSize: 12, color: glass.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: Icon(LucideIcons.x, size: 20, color: glass.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: glassInputDecoration(
+                      context,
+                      label: 'Tìm khoản thu chi',
+                      hint: 'Nhập tên khoản, danh mục hoặc ghi chú...',
+                    ).copyWith(
+                      prefixIcon: Icon(LucideIcons.search, size: 16, color: glass.muted),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              onPressed: () => setState(() => _searchCtrl.clear()),
+                              icon: Icon(LucideIcons.x, size: 15, color: glass.muted),
+                            )
+                          : null,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                _CashflowFilterStrip(
+                  selected: _filter,
+                  onSelected: (f) => setState(() => _filter = f),
+                ),
+                const SizedBox(height: 8),
+                Divider(height: 1, color: glass.border),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Text(
+                            'Không tìm thấy khoản thu – chi phù hợp',
+                            style: TextStyle(fontSize: 13, color: glass.muted),
+                          ),
+                        )
+                      : ListView.separated(
+                          controller: scrollController,
+                          padding: const EdgeInsets.only(bottom: 24),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) =>
+                              Divider(height: 1, color: glass.border),
+                          itemBuilder: (_, idx) {
+                            final tx = filtered[idx];
+                            return _CashflowTransactionTile(
+                              tx: tx,
+                              category: catMap[tx.categoryId],
+                              cycleId: widget.cycleId,
+                              onDelete: () => ref
+                                  .read(cashflowRepositoryProvider)
+                                  .deleteTransaction(tx.id),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

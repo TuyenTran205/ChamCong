@@ -52,8 +52,8 @@ class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.chamcong/app_updater');
 
   static const AppVersionInfo _fallbackVersion = AppVersionInfo(
-    versionName: '1.0.1',
-    versionCode: 2,
+    versionName: '1.0.2',
+    versionCode: 3,
   );
 
   static Future<AppVersionInfo> getInstalledVersion() async {
