@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:cham_cong/core/services/notification_service.dart';
 import 'package:cham_cong/features/cashflow/domain/cashflow_models.dart';
 import 'package:cham_cong/features/cashflow/domain/voice_transaction_parser.dart';
@@ -36,20 +34,25 @@ void main() {
     });
   });
 
-  group('RandomNotificationPlanner', () {
-    test('schedules random daily cashflow slots strictly between 06:00 and 23:59', () {
-      for (final seed in [1, 42, 999]) {
-        final slots = RandomNotificationPlanner.pickRandomCashflowTimes(
-          now: DateTime(2026, 12, 3, 5, 30),
-          days: 7,
-          random: Random(seed),
-        );
-        expect(slots.length, 7);
-        for (final slot in slots) {
-          expect(slot.hour, inInclusiveRange(6, 23));
-          expect(slot.minute, inInclusiveRange(0, 59));
-        }
-      }
+  group('DailyReminderPlanner', () {
+    test('schedules daily 09:00 attendance and 19:00 cashflow slots accurately', () {
+      final morningSlots = DailyReminderPlanner.nextDailySlots(
+        now: DateTime(2026, 12, 12, 8, 30),
+      );
+      expect(morningSlots[0], DateTime(2026, 12, 12, 9, 0));
+      expect(morningSlots[1], DateTime(2026, 12, 12, 19, 0));
+
+      final afternoonSlots = DailyReminderPlanner.nextDailySlots(
+        now: DateTime(2026, 12, 12, 10, 0),
+      );
+      expect(afternoonSlots[0], DateTime(2026, 12, 13, 9, 0));
+      expect(afternoonSlots[1], DateTime(2026, 12, 12, 19, 0));
+
+      final nightSlots = DailyReminderPlanner.nextDailySlots(
+        now: DateTime(2026, 12, 12, 22, 30),
+      );
+      expect(nightSlots[0], DateTime(2026, 12, 13, 9, 0));
+      expect(nightSlots[1], DateTime(2026, 12, 13, 19, 0));
     });
   });
 }

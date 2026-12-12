@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -53,12 +54,22 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            resValue("string", "app_name", "Timekeeping Debug")
+        }
+        getByName("profile") {
+            resValue("string", "app_name", "Timekeeping Profile")
+        }
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            resValue("string", "app_name", "Timekeeping")
+            if (!keystorePropertiesFile.exists()) {
+                throw GradleException(
+                    "Thieu android/key.properties. Tu choi ky ban Release bang khoa debug de tranh mat du lieu nguoi dung khi cap nhat.",
+                )
             }
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

@@ -1,78 +1,52 @@
-import 'dart:math';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
-class RandomNotificationPlanner {
-  /// Generates [days] random local DateTimes strictly between 06:00 and 23:59.
-  static List<DateTime> pickRandomCashflowTimes({
+class DailyReminderPlanner {
+  static const int attendanceHour = 9;
+  static const int attendanceMinute = 0;
+  static const int cashflowHour = 19;
+  static const int cashflowMinute = 0;
+
+  /// Computes the next daily occurrence strictly in the future relative to [now].
+  static DateTime nextTriggerTime({
     required DateTime now,
-    int days = 7,
-    Random? random,
+    required int hour,
+    required int minute,
   }) {
-    final rng = random ?? Random();
-    final slots = <DateTime>[];
-
-    for (var offset = 0; offset < days; offset++) {
-      final day = DateTime(now.year, now.month, now.day).add(Duration(days: offset));
-      // Pick random minute from 06:00 (360) to 23:59 (1439)
-      var totalMinutes = 6 * 60 + rng.nextInt(18 * 60);
-      var candidate = DateTime(
-        day.year,
-        day.month,
-        day.day,
-        totalMinutes ~/ 60,
-        totalMinutes % 60,
-      );
-
-      // If today's random slot is already in the past, either pick remaining window up to 23:59 or shift to day + days
-      if (offset == 0 && !candidate.isAfter(now.add(const Duration(minutes: 1)))) {
-        final nowMinutes = now.hour * 60 + now.minute;
-        if (nowMinutes >= 6 * 60 && nowMinutes < 23 * 60 + 50) {
-          final minAllowed = nowMinutes + 2;
-          totalMinutes = minAllowed + rng.nextInt((23 * 60 + 59) - minAllowed + 1);
-          candidate = DateTime(
-            day.year,
-            day.month,
-            day.day,
-            totalMinutes ~/ 60,
-            totalMinutes % 60,
-          );
-        } else {
-          final extraDay = DateTime(now.year, now.month, now.day).add(Duration(days: days));
-          totalMinutes = 6 * 60 + rng.nextInt(18 * 60);
-          candidate = DateTime(
-            extraDay.year,
-            extraDay.month,
-            extraDay.day,
-            totalMinutes ~/ 60,
-            totalMinutes % 60,
-          );
-        }
-      }
-      slots.add(candidate);
+    var candidate = DateTime(now.year, now.month, now.day, hour, minute);
+    if (!candidate.isAfter(now)) {
+      candidate = candidate.add(const Duration(days: 1));
     }
-
-    slots.sort();
-    return slots;
+    return candidate;
   }
+
+  static List<DateTime> nextDailySlots({required DateTime now}) => [
+        nextTriggerTime(now: now, hour: attendanceHour, minute: attendanceMinute),
+        nextTriggerTime(now: now, hour: cashflowHour, minute: cashflowMinute),
+      ];
 }
 
 abstract class INotificationService {
   Future<void> initialize();
   Future<bool> requestPermissionOnStartup();
   Future<List<DateTime>> syncReminders({required bool enabled});
-  Future<void> sendTestNotification();
+  Future<bool> sendTestNotification();
+  Future<void> showUpdateAvailableNotification({
+    required String tagName,
+    String? releaseNotes,
+  });
 }
 
 class LocalNotificationService implements INotificationService {
   static const int _dailyAttendanceId = 100;
-  static const int _cashflowBaseId = 200;
+  static const int _dailyCashflowId = 200;
   static const String _channelId = 'timekeeping_reminders';
   static const String _channelName = 'Nhắc nhở Timekeeping';
+  static const String _updateChannelId = 'timekeeping_updates';
+  static const String _updateChannelName = 'Cập nhật ứng dụng';
 
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
@@ -95,6 +69,27 @@ class LocalNotificationService implements INotificationService {
       const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
       const initSettings = InitializationSettings(android: androidInit);
       await _plugin.initialize(settings: initSettings);
+
+      final androidPlugin = _plugin
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      await androidPlugin?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          _channelId,
+          _channelName,
+          description: 'Nhắc chấm công 09:00 sáng và ghi thu chi tiêu 19:00 tối hàng ngày',
+          importance: Importance.high,
+          playSound: true,
+          enableVibration: true,
+        ),
+      );
+      await androidPlugin?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          _updateChannelId,
+          _updateChannelName,
+          description: 'Thông báo khi có phiên bản Timekeeping mới trên GitHub',
+          importance: Importance.high,
+        ),
+      );
       _initialized = true;
     } catch (e) {
       debugPrint('Notification init skipped: $e');
@@ -108,8 +103,12 @@ class LocalNotificationService implements INotificationService {
       final androidPlugin = _plugin
           .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
       final granted = await androidPlugin?.requestNotificationsPermission();
-      await androidPlugin?.requestExactAlarmsPermission();
-      return granted ?? true;
+      final canExact = await androidPlugin?.canScheduleExactNotifications() ?? false;
+      if (!canExact) {
+        await androidPlugin?.requestExactAlarmsPermission();
+      }
+      if (granted != null) return granted;
+      return await androidPlugin?.areNotificationsEnabled() ?? true;
     } catch (_) {
       return false;
     }
@@ -124,76 +123,146 @@ class LocalNotificationService implements INotificationService {
 
     if (!enabled) return const [];
 
-    final details = NotificationDetails(
+    final androidPlugin = _plugin
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    var canExact = false;
+    try {
+      canExact = await androidPlugin?.canScheduleExactNotifications() ?? false;
+    } catch (_) {}
+    final scheduleMode = canExact
+        ? AndroidScheduleMode.exactAllowWhileIdle
+        : AndroidScheduleMode.inexactAllowWhileIdle;
+
+    const details = NotificationDetails(
       android: AndroidNotificationDetails(
         _channelId,
         _channelName,
-        channelDescription: 'Nhắc nhở chấm công 8h sáng và cập nhật dòng tiền hàng ngày',
+        channelDescription: 'Nhắc chấm công 09:00 sáng và ghi thu chi tiêu 19:00 tối hàng ngày',
         importance: Importance.high,
         priority: Priority.high,
+        icon: '@mipmap/ic_launcher',
       ),
     );
 
-    // 1. Daily 08:00 AM Attendance reminder
+    final scheduled = <DateTime>[];
+    final nowTz = tz.TZDateTime.now(tz.local);
+
+    // 1. Daily 09:00 AM Attendance reminder
     try {
-      final nowTz = tz.TZDateTime.now(tz.local);
-      var next8Am = tz.TZDateTime(tz.local, nowTz.year, nowTz.month, nowTz.day, 8, 0);
-      if (!next8Am.isAfter(nowTz)) {
-        next8Am = next8Am.add(const Duration(days: 1));
-      }
+      final nextAttendance = DailyReminderPlanner.nextTriggerTime(
+        now: nowTz,
+        hour: DailyReminderPlanner.attendanceHour,
+        minute: DailyReminderPlanner.attendanceMinute,
+      );
+      final tzAttendance = tz.TZDateTime(
+        tz.local,
+        nextAttendance.year,
+        nextAttendance.month,
+        nextAttendance.day,
+        nextAttendance.hour,
+        nextAttendance.minute,
+      );
       await _plugin.zonedSchedule(
         id: _dailyAttendanceId,
-        title: 'Timekeeping · Chấm công 8h sáng',
-        body: 'Nhớ bấm vân tay và đánh dấu ngày công hôm nay nhé!',
-        scheduledDate: next8Am,
+        title: 'Timekeeping · Chấm công 9h sáng',
+        body: 'Đừng quên bấm chấm công và ghi nhận ngày công hôm nay nhé!',
+        scheduledDate: tzAttendance,
         notificationDetails: details,
-        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        androidScheduleMode: scheduleMode,
         matchDateTimeComponents: DateTimeComponents.time,
       );
+      scheduled.add(nextAttendance);
     } catch (e) {
-      debugPrint('Schedule 8am attendance failed: $e');
+      debugPrint('Schedule 09:00 attendance failed: $e');
     }
 
-    // 2. Random daily cashflow reminders between 06:00 and 23:59 (next 7 days)
-    final randomSlots = RandomNotificationPlanner.pickRandomCashflowTimes(
-      now: DateTime.now(),
-      days: 7,
-    );
-
-    for (var i = 0; i < randomSlots.length; i++) {
-      final slot = randomSlots[i];
-      try {
-        final tzSlot = tz.TZDateTime.from(slot, tz.local);
-        await _plugin.zonedSchedule(
-          id: _cashflowBaseId + i,
-          title: 'Timekeeping · Cập nhật thu chi',
-          body: 'Đến giờ thêm khoản thu chi hôm nay rồi — bạn vừa mua gì hay có khoản thu nào không?',
-          scheduledDate: tzSlot,
-          notificationDetails: details,
-          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-        );
-      } catch (e) {
-        debugPrint('Schedule random cashflow #$i failed: $e');
-      }
+    // 2. Daily 19:00 PM Cashflow reminder
+    try {
+      final nextCashflow = DailyReminderPlanner.nextTriggerTime(
+        now: nowTz,
+        hour: DailyReminderPlanner.cashflowHour,
+        minute: DailyReminderPlanner.cashflowMinute,
+      );
+      final tzCashflow = tz.TZDateTime(
+        tz.local,
+        nextCashflow.year,
+        nextCashflow.month,
+        nextCashflow.day,
+        nextCashflow.hour,
+        nextCashflow.minute,
+      );
+      await _plugin.zonedSchedule(
+        id: _dailyCashflowId,
+        title: 'Timekeeping · Ghi thu chi 19h tối',
+        body: 'Cuối ngày rồi — bạn đã ghi lại các khoản thu, chi tiêu hôm nay chưa?',
+        scheduledDate: tzCashflow,
+        notificationDetails: details,
+        androidScheduleMode: scheduleMode,
+        matchDateTimeComponents: DateTimeComponents.time,
+      );
+      scheduled.add(nextCashflow);
+    } catch (e) {
+      debugPrint('Schedule 19:00 cashflow failed: $e');
     }
 
-    return randomSlots;
+    return scheduled;
   }
 
   @override
-  Future<void> sendTestNotification() async {
+  Future<bool> sendTestNotification() async {
     await initialize();
     try {
+      final androidPlugin = _plugin
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      var enabled = await androidPlugin?.areNotificationsEnabled() ?? true;
+      if (!enabled) {
+        enabled = await androidPlugin?.requestNotificationsPermission() ?? false;
+      }
+      if (!enabled) return false;
+
       await _plugin.show(
         id: 999,
         title: 'Timekeeping · Kiểm tra thông báo',
-        body: 'Thông báo chấm công 8h sáng và nhắc thu chi ngẫu nhiên đã sẵn sàng!',
+        body: 'Lịch nhắc chấm công 09:00 sáng & ghi thu chi 19:00 tối đã hoạt động!',
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(
             _channelId,
             _channelName,
             importance: Importance.high,
             priority: Priority.high,
+            icon: '@mipmap/ic_launcher',
+          ),
+        ),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> showUpdateAvailableNotification({
+    required String tagName,
+    String? releaseNotes,
+  }) async {
+    await initialize();
+    final notesSummary = (releaseNotes ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+    final body = notesSummary.isNotEmpty
+        ? 'Đã có phiên bản $tagName: $notesSummary'
+        : 'Đã có phiên bản $tagName trên GitHub. Mở Cài đặt → Hệ thống để cập nhật và giữ nguyên dữ liệu.';
+    try {
+      await _plugin.show(
+        id: 950,
+        title: 'Timekeeping · Có bản cập nhật mới $tagName',
+        body: body,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _updateChannelId,
+            _updateChannelName,
+            channelDescription: 'Thông báo khi có phiên bản Timekeeping mới trên GitHub',
+            importance: Importance.high,
+            priority: Priority.high,
+            icon: '@mipmap/ic_launcher',
           ),
         ),
       );
@@ -209,9 +278,15 @@ class NoopNotificationService implements INotificationService {
   Future<bool> requestPermissionOnStartup() async => true;
 
   @override
-  Future<void> sendTestNotification() async {}
+  Future<bool> sendTestNotification() async => true;
+
+  @override
+  Future<void> showUpdateAvailableNotification({
+    required String tagName,
+    String? releaseNotes,
+  }) async {}
 
   @override
   Future<List<DateTime>> syncReminders({required bool enabled}) async =>
-      enabled ? RandomNotificationPlanner.pickRandomCashflowTimes(now: DateTime.now()) : const [];
+      enabled ? DailyReminderPlanner.nextDailySlots(now: DateTime.now()) : const [];
 }

@@ -89,8 +89,12 @@ class LocalSettingsRepository implements ISettingsRepository {
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Tệp sao lưu không đúng định dạng JSON.');
     }
-    if (!decoded.containsKey('work_cycles') || !decoded.containsKey('app_settings')) {
-      throw const FormatException('Thiếu dữ liệu chu kỳ hoặc cài đặt trong bản sao lưu.');
+    final rawCycles = decoded['work_cycles'];
+    final rawSettings = decoded['app_settings'];
+    if (rawCycles is! List || rawCycles.isEmpty || rawSettings is! List || rawSettings.isEmpty) {
+      throw const FormatException(
+        'Bản sao lưu trống hoặc thiếu dữ liệu chu kỳ/cài đặt nên đã huỷ nạp để bảo vệ dữ liệu hiện tại.',
+      );
     }
 
     const deleteOrder = [

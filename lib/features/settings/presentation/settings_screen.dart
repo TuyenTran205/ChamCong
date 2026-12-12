@@ -1,5 +1,6 @@
 import 'package:cham_cong/core/providers/app_providers.dart';
 import 'package:cham_cong/core/services/app_update_service.dart';
+import 'package:cham_cong/core/services/backup_file_service.dart';
 import 'package:cham_cong/core/theme/liquid_glass_theme.dart';
 import 'package:cham_cong/core/utils/formatters.dart';
 import 'package:cham_cong/core/widgets/glass_widgets.dart';
@@ -9,7 +10,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:share_plus/share_plus.dart';
 
 enum _SettingsSection { salary, appearance, system }
 
@@ -145,29 +145,60 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _rescheduleRandomReminders() async {
     final notif = ref.read(notificationServiceProvider);
-    await notif.requestPermissionOnStartup();
+    final granted = await notif.requestPermissionOnStartup();
     final slots = await notif.syncReminders(enabled: true);
     if (mounted) {
       setState(() => _scheduledCashflowSlots = slots);
-      final first = slots.isNotEmpty ? AppFormatters.formatTimeHm(slots.first) : '—';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Đã đặt lịch 8h sáng chấm công & nhắc thu chi ngẫu nhiên (lần tới: $first)',
+            granted
+                ? 'Đã bật lịch nhắc hàng ngày: 09:00 sáng (chấm công) & 19:00 tối (thu chi).'
+                : 'Ứng dụng chưa được cấp quyền Thông báo trong Cài đặt Android.',
           ),
         ),
       );
     }
   }
 
-  Future<void> _exportBackup() async {
-    final jsonText = await ref.read(settingsRepositoryProvider).exportAllAsJson();
-    await SharePlus.instance.share(
-      ShareParams(
-        text: jsonText,
-        subject: 'Timekeeping_Backup_${AppFormatters.formatDateKey(DateTime.now())}.json',
+  Future<void> _sendTestNotification() async {
+    final ok = await ref.read(notificationServiceProvider).sendTestNotification();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Đã gửi thông báo thử! Kiểm tra thanh thông báo của điện thoại.'
+              : 'Chưa có quyền gửi thông báo. Vui lòng bật Thông báo cho Timekeeping trong Cài đặt máy.',
+        ),
       ),
     );
+  }
+
+  Future<void> _saveBackupToDevice() async {
+    final jsonText = await ref.read(settingsRepositoryProvider).exportAllAsJson();
+    final fileName = 'Timekeeping_Backup_${AppFormatters.formatDateKey(DateTime.now())}.json';
+    final status = await BackupFileService.saveBackupToDeviceStorage(
+      fileName: fileName,
+      jsonContent: jsonText,
+    );
+    if (!mounted) return;
+    switch (status) {
+      case BackupSaveStatus.saved:
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã lưu tệp sao lưu $fileName ra ngoài bộ nhớ máy!')),
+        );
+      case BackupSaveStatus.cancelled:
+        break;
+      case BackupSaveStatus.failed:
+        await BackupFileService.shareBackupAsFile(fileName: fileName, jsonContent: jsonText);
+    }
+  }
+
+  Future<void> _shareBackupFile() async {
+    final jsonText = await ref.read(settingsRepositoryProvider).exportAllAsJson();
+    final fileName = 'Timekeeping_Backup_${AppFormatters.formatDateKey(DateTime.now())}.json';
+    await BackupFileService.shareBackupAsFile(fileName: fileName, jsonContent: jsonText);
   }
 
   Future<void> _checkUpdates() async {
@@ -175,10 +206,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final update = await AppUpdateService.checkLatestRelease();
     if (!mounted) return;
     setState(() => _checkingUpdate = false);
+    ref.read(availableUpdateProvider.notifier).setUpdate(update);
     if (update != null) {
-      await showAppUpdateDialog(context, update);
+      await ref.read(notificationServiceProvider).showUpdateAvailableNotification(
+            tagName: update.tagName,
+            releaseNotes: update.releaseNotes,
+          );
+      if (mounted) {
+        await showAppUpdateDialog(context, update);
+      }
     } else {
-      final verLabel = _installedVersion?.displayLabel ?? 'v1.0.1';
+      final verLabel = _installedVersion?.displayLabel ?? 'v1.0.2';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Bạn đang dùng bản mới nhất ($verLabel).')),
       );
@@ -234,25 +272,51 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       Text(errorMsg!, style: TextStyle(fontSize: 12, color: glass.error)),
                     ],
                     const SizedBox(height: 10),
-                    AppButton(
-                      label: 'Dán từ bộ nhớ tạm',
-                      icon: LucideIcons.clipboardPaste,
-                      variant: AppButtonVariant.secondary,
-                      onPressed: restoring
-                          ? null
-                          : () async {
-                              final clip = await Clipboard.getData(Clipboard.kTextPlain);
-                              if (clip?.text != null && clip!.text!.trim().isNotEmpty) {
-                                setModalState(() {
-                                  jsonCtrl.text = clip.text!;
-                                  errorMsg = null;
-                                });
-                              } else {
-                                setModalState(
-                                  () => errorMsg = 'Bộ nhớ tạm hiện chưa có nội dung JSON.',
-                                );
-                              }
-                            },
+                    Row(
+                      children: [
+                        Expanded(
+                          child: AppButton(
+                            label: 'Chọn tệp .json',
+                            icon: LucideIcons.folderOpen,
+                            variant: AppButtonVariant.secondary,
+                            onPressed: restoring
+                                ? null
+                                : () async {
+                                    final picked =
+                                        await BackupFileService.pickBackupFromDeviceStorage();
+                                    if (picked != null && picked.trim().isNotEmpty) {
+                                      setModalState(() {
+                                        jsonCtrl.text = picked;
+                                        errorMsg = null;
+                                      });
+                                    }
+                                  },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: AppButton(
+                            label: 'Dán bộ nhớ tạm',
+                            icon: LucideIcons.clipboardPaste,
+                            variant: AppButtonVariant.secondary,
+                            onPressed: restoring
+                                ? null
+                                : () async {
+                                    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                                    if (clip?.text != null && clip!.text!.trim().isNotEmpty) {
+                                      setModalState(() {
+                                        jsonCtrl.text = clip.text!;
+                                        errorMsg = null;
+                                      });
+                                    } else {
+                                      setModalState(
+                                        () => errorMsg = 'Bộ nhớ tạm hiện chưa có nội dung JSON.',
+                                      );
+                                    }
+                                  },
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 10),
                     Row(
@@ -389,6 +453,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 label: 'Hệ thống',
                 icon: LucideIcons.bellRing,
                 selected: _section == _SettingsSection.system,
+                showBadge: ref.watch(availableUpdateProvider) != null,
                 onTap: () => setState(() => _section = _SettingsSection.system),
               ),
             ],
@@ -397,7 +462,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         const SizedBox(height: 14),
 
         if (_section == _SettingsSection.salary)
-          _buildSalarySection(context, cycle, settings, previewSalary, previewTarget),
+          _buildSalarySection(
+            context,
+            cycle,
+            settings,
+            previewSalary,
+            previewTarget,
+            previewUnit,
+          ),
         if (_section == _SettingsSection.appearance)
           _buildAppearanceSection(context, settings),
         if (_section == _SettingsSection.system)
@@ -412,12 +484,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     AppSettings settings,
     int previewSalary,
     double previewTarget,
+    int previewUnit,
   ) {
     final glass = context.glass;
+    final savingsAmount = (previewSalary * _savingsRate).round();
+    final spendableAfterSavings = (previewSalary - savingsAmount).clamp(0, previewSalary);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         GlassCard(
+          padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -430,7 +506,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 'Chu kỳ tính riêng từ ${AppFormatters.formatDayMonth(cycle.startDate)} đến ${AppFormatters.formatDayMonth(cycle.endDate)}.',
                 style: TextStyle(fontSize: 12, color: glass.muted),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
@@ -466,7 +542,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(
@@ -500,9 +576,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               const SizedBox(height: 8),
               Row(
                 children: [
+                  Text(
+                    'Lương nhanh:',
+                    style: TextStyle(fontSize: 12, color: glass.muted),
+                  ),
+                  const SizedBox(width: 8),
                   for (final (i, item) in [
                     ('3tr', 3000000),
-                    ('4tr', 4000000),
                     ('5tr', 5000000),
                     ('8tr', 8000000),
                     ('10tr', 10000000),
@@ -511,6 +591,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     Expanded(
                       child: _GlassChoicePill(
                         label: item.$1,
+                        height: 30,
                         selected: AppFormatters.parseVndDigits(_baseSalaryCtrl.text) == item.$2,
                         onTap: () => setState(
                           () => _baseSalaryCtrl.text = AppFormatters.formatDigitsInput(item.$2),
@@ -534,10 +615,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                 ),
               ],
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Text(
                 'Khi đi dư hoặc thiếu công',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: glass.foreground),
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: glass.foreground),
               ),
               const SizedBox(height: 6),
               Row(
@@ -564,6 +645,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
         const SizedBox(height: 12),
         GlassCard(
+          padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -571,23 +653,48 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 'Tiết kiệm & Kỳ nhận lương',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: glass.foreground),
               ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Trích quỹ tiết kiệm (${(_savingsRate * 100).round()}%)',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: glass.foreground),
+                    ),
+                  ),
+                  Text(
+                    AppFormatters.formatVnd(savingsAmount),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: glass.success,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 4,
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+                ),
+                child: Slider(
+                  value: _savingsRate,
+                  min: 0.05,
+                  max: 0.50,
+                  divisions: 9,
+                  activeColor: glass.primary,
+                  onChanged: (v) => setState(() => _savingsRate = v),
+                ),
+              ),
+              Text(
+                'Dự kiến còn để chi tiêu: ${AppFormatters.formatVnd(spendableAfterSavings)} / tháng',
+                style: TextStyle(fontSize: 12, color: glass.muted),
+              ),
               const SizedBox(height: 10),
               Text(
-                'Quỹ tiết kiệm: ${(_savingsRate * 100).round()}% (${AppFormatters.formatVnd((previewSalary * _savingsRate).round())})',
-                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: glass.foreground),
-              ),
-              Slider(
-                value: _savingsRate,
-                min: 0.05,
-                max: 0.50,
-                divisions: 9,
-                activeColor: glass.primary,
-                onChanged: (v) => setState(() => _savingsRate = v),
-              ),
-              const SizedBox(height: 4),
-              Text(
                 'Thời điểm nhận lương thực tế',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: glass.foreground),
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: glass.foreground),
               ),
               const SizedBox(height: 6),
               Row(
@@ -602,7 +709,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: _GlassChoicePill(
-                      label: 'Ngay trong tháng',
+                      label: 'Cuối tháng này',
                       selected: !_salaryPayNextMonth,
                       onTap: () => setState(() => _salaryPayNextMonth = false),
                     ),
@@ -610,7 +717,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ],
               ),
               if (_salaryPayNextMonth) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Row(
                   children: [
                     for (final (i, day) in [5, 10, 15, 20, 25].indexed) ...[
@@ -618,6 +725,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       Expanded(
                         child: _GlassChoicePill(
                           label: 'Ngày $day',
+                          height: 32,
                           selected: _salaryPayday == day,
                           onTap: () => setState(() => _salaryPayday = day),
                         ),
@@ -626,13 +734,39 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
               ],
-              const SizedBox(height: 14),
-              AppButton(
-                label: _savingCycle ? 'Đang lưu...' : 'Lưu cấu hình tháng này',
-                icon: LucideIcons.check,
-                variant: AppButtonVariant.primary,
-                expand: true,
-                onPressed: _savingCycle ? null : () => _saveWorkAndFinanceConfig(cycle, settings),
+              const SizedBox(height: 12),
+              Divider(height: 1, color: glass.border),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Đơn giá 1 ngày công',
+                          style: TextStyle(fontSize: 12, color: glass.muted),
+                        ),
+                        Text(
+                          '${AppFormatters.formatVnd(previewUnit)}/ngày',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: glass.foreground,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  AppButton(
+                    label: _savingCycle ? 'Đang lưu...' : 'Lưu cấu hình',
+                    icon: LucideIcons.check,
+                    variant: AppButtonVariant.primary,
+                    onPressed: _savingCycle ? null : () => _saveWorkAndFinanceConfig(cycle, settings),
+                  ),
+                ],
               ),
             ],
           ),
@@ -645,43 +779,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final glass = context.glass;
     return Column(
       children: [
-        // Live Dynamic App Icon & Theme Preview
         GlassCard(
-          child: Row(
-            children: [
-              const TimekeepingBrandIcon(size: 52),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Icon & Nền Timekeeping',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: glass.foreground,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Biểu tượng trong app & thanh đa nhiệm đổi màu ngay; icon màn hình chính tự đồng bộ theo chủ đề.',
-                      style: TextStyle(fontSize: 12, color: glass.muted),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        GlassCard(
+          padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 'Bảng màu nền Liquid Glass',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: glass.foreground),
+                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: glass.foreground),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Icon & Nền Timekeeping',
+                style: TextStyle(fontSize: 12, color: glass.muted),
               ),
               const SizedBox(height: 10),
               for (final rowStart in [0, 3]) ...[
@@ -769,7 +879,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ),
               if (settings.bgPresetId == 'custom') ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 _CustomColorStopPicker(
                   label: 'Màu góc trên',
                   selectedColor: Color(settings.customBgColors[0]),
@@ -805,6 +915,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ],
               const SizedBox(height: 14),
+              Divider(height: 1, color: glass.border),
+              const SizedBox(height: 12),
               Text(
                 'Màu nhấn chính (Accent)',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: glass.foreground),
@@ -847,17 +959,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   );
                 }).toList(),
               ),
-              const SizedBox(height: 12),
-              Text(
-                'Độ mờ kính (${settings.glassBlurSigma.round()}px)',
-                style: TextStyle(fontSize: 12, color: glass.muted),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Độ mờ kính',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: glass.foreground),
+                    ),
+                  ),
+                  StatusPill(
+                    label: '${settings.glassBlurSigma.round()}px',
+                    tone: StatusTone.primary,
+                  ),
+                ],
               ),
-              Slider(
-                value: settings.glassBlurSigma,
-                min: 6,
-                max: 28,
-                activeColor: glass.primary,
-                onChanged: (v) => _updateThemeSettings(settings.copyWith(glassBlurSigma: v)),
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 4,
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+                ),
+                child: Slider(
+                  value: settings.glassBlurSigma,
+                  min: 6,
+                  max: 28,
+                  activeColor: glass.primary,
+                  onChanged: (v) => _updateThemeSettings(settings.copyWith(glassBlurSigma: v)),
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Trong nhẹ', style: TextStyle(fontSize: 12, color: glass.muted)),
+                  Text('Mờ sâu', style: TextStyle(fontSize: 12, color: glass.muted)),
+                ],
               ),
             ],
           ),
@@ -868,123 +1003,273 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Widget _buildSystemSection(BuildContext context, AppSettings settings) {
     final glass = context.glass;
+    final availableUpdate = ref.watch(availableUpdateProvider);
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (availableUpdate != null) ...[
+          GlassCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: glass.primaryLight,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(LucideIcons.download, size: 18, color: glass.primary),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Đã có bản cập nhật ${availableUpdate.tagName}',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: glass.foreground,
+                            ),
+                          ),
+                          Text(
+                            'Cập nhật trực tiếp từ GitHub · Giữ nguyên dữ liệu',
+                            style: TextStyle(fontSize: 12, color: glass.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (availableUpdate.releaseNotes.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    availableUpdate.releaseNotes,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: glass.foreground, height: 1.4),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                AppButton(
+                  label: 'Tải & Cập nhật ${availableUpdate.tagName}',
+                  icon: LucideIcons.download,
+                  variant: AppButtonVariant.primary,
+                  expand: true,
+                  onPressed: () => showAppUpdateDialog(context, availableUpdate),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         GlassCard(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Thông báo & Nhắc nhở',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: glass.foreground),
-              ),
-              const SizedBox(height: 6),
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
                 title: Text(
-                  'Bật nhắc nhở tự động',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: glass.foreground),
+                  'Thông báo nhắc nhở',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: glass.foreground),
                 ),
                 subtitle: Text(
-                  '• 08:00 sáng: Nhắc chấm công\n• 06:00–24:00 (ngẫu nhiên): Nhắc ghi thu chi',
-                  style: TextStyle(fontSize: 12, color: glass.muted, height: 1.4),
+                  'Tự động nhắc chấm công & ghi thu chi mỗi ngày',
+                  style: TextStyle(fontSize: 12, color: glass.muted),
                 ),
                 value: settings.reminderEnabled,
                 activeTrackColor: glass.primary,
                 onChanged: (v) => _toggleReminders(settings, v),
               ),
-              if (_scheduledCashflowSlots.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  'Giờ nhắc thu chi gần nhất: ${_scheduledCashflowSlots.take(3).map((d) => '${AppFormatters.formatDayMonth(d)} ${AppFormatters.formatTimeHm(d)}').join(' · ')}',
-                  style: TextStyle(fontSize: 12, color: glass.primary),
-                ),
-              ],
-              const SizedBox(height: 10),
-              if (settings.reminderEnabled)
-                Row(
-                  children: [
-                    Expanded(
-                      child: AppButton(
-                        label: 'Đặt giờ ngẫu nhiên mới',
-                        icon: LucideIcons.bell,
-                        variant: AppButtonVariant.outline,
-                        expand: true,
-                        onPressed: _rescheduleRandomReminders,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    AppButton(
-                      label: 'Thử ngay',
-                      variant: AppButtonVariant.secondary,
-                      onPressed: () =>
-                          ref.read(notificationServiceProvider).sendTestNotification(),
-                    ),
-                  ],
-                )
-              else
-                AppButton(
-                  label: 'Thử gửi thông báo mẫu',
-                  icon: LucideIcons.bell,
-                  variant: AppButtonVariant.secondary,
-                  expand: true,
-                  onPressed: () =>
-                      ref.read(notificationServiceProvider).sendTestNotification(),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        GlassCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Giới thiệu & Sao lưu dữ liệu',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: glass.foreground),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Phiên bản ${_installedVersion?.displayLabel ?? 'v1.0.1'} · Dữ liệu lưu cục bộ trên máy, hỗ trợ cập nhật trực tiếp từ GitHub (${AppUpdateService.githubOwner}/${AppUpdateService.githubRepo}) mà không mất dữ liệu.',
-                style: TextStyle(fontSize: 12, color: glass.muted),
-              ),
-              const SizedBox(height: 12),
-              AppButton(
-                label: _checkingUpdate ? 'Đang kiểm tra...' : 'Kiểm tra cập nhật mới',
-                icon: LucideIcons.refreshCw,
-                variant: AppButtonVariant.primary,
-                expand: true,
-                onPressed: _checkingUpdate ? null : _checkUpdates,
-              ),
-              const SizedBox(height: 10),
-              AppButton(
-                label: 'Xem lại Intro Liquid Glass',
-                icon: LucideIcons.sparkles,
-                variant: AppButtonVariant.outline,
-                expand: true,
-                onPressed: () => _updateThemeSettings(settings.copyWith(hasSeenIntro: false)),
-              ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 4),
               Row(
                 children: [
                   Expanded(
-                    child: AppButton(
-                      label: 'Xuất JSON',
-                      icon: LucideIcons.download,
-                      variant: AppButtonVariant.outline,
-                      onPressed: _exportBackup,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: settings.reminderEnabled ? glass.primaryLight : glass.neutralBg,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            LucideIcons.clock,
+                            size: 14,
+                            color: settings.reminderEnabled ? glass.primary : glass.muted,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '09:00 · Chấm công',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: settings.reminderEnabled ? glass.primary : glass.muted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: AppButton(
-                      label: 'Khôi phục JSON',
-                      icon: LucideIcons.rotateCcw,
-                      variant: AppButtonVariant.outline,
-                      onPressed: _showRestoreDialog,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: settings.reminderEnabled ? glass.primaryLight : glass.neutralBg,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            LucideIcons.wallet,
+                            size: 14,
+                            color: settings.reminderEnabled ? glass.primary : glass.muted,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '19:00 · Thu chi',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: settings.reminderEnabled ? glass.primary : glass.muted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              Divider(height: 1, color: glass.border),
+              if (settings.reminderEnabled)
+                _SettingsActionRow(
+                  icon: LucideIcons.bellRing,
+                  iconColor: glass.primary,
+                  title: 'Đồng bộ lại lịch nhắc',
+                  subtitle: _scheduledCashflowSlots.isNotEmpty
+                      ? 'Kế tiếp: ${_scheduledCashflowSlots.map((d) => AppFormatters.formatTimeHm(d)).join(' & ')}'
+                      : 'Đảm bảo báo thức 09:00 và 19:00 hoạt động đúng giờ',
+                  trailing: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _sendTestNotification,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: glass.secondary,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'Thử ngay',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: glass.foreground,
+                        ),
+                      ),
+                    ),
+                  ),
+                  onTap: _rescheduleRandomReminders,
+                )
+              else
+                _SettingsActionRow(
+                  icon: LucideIcons.bell,
+                  iconColor: glass.muted,
+                  title: 'Thử gửi thông báo mẫu',
+                  subtitle: 'Kiểm tra quyền thông báo trên thiết bị',
+                  onTap: _sendTestNotification,
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        GlassCard(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Sao lưu & Dữ liệu',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: glass.foreground),
+              ),
+              const SizedBox(height: 4),
+              _SettingsActionRow(
+                icon: LucideIcons.hardDriveDownload,
+                iconColor: glass.primary,
+                title: 'Lưu tệp sao lưu ra máy (.json)',
+                subtitle: 'Cất vào Downloads / Drive · Giữ an toàn kể cả khi gỡ app',
+                onTap: _saveBackupToDevice,
+              ),
+              Divider(height: 1, color: glass.border),
+              _SettingsActionRow(
+                icon: LucideIcons.share2,
+                iconColor: glass.success,
+                title: 'Chia sẻ bản sao lưu (.json)',
+                subtitle: 'Gửi nhanh qua Zalo, Telegram hoặc Email',
+                onTap: _shareBackupFile,
+              ),
+              Divider(height: 1, color: glass.border),
+              _SettingsActionRow(
+                icon: LucideIcons.rotateCcw,
+                iconColor: glass.warning,
+                title: 'Khôi phục dữ liệu từ (.json)',
+                subtitle: 'Chọn tệp từ máy hoặc dán từ bộ nhớ tạm',
+                onTap: _showRestoreDialog,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        GlassCard(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Ứng dụng',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: glass.foreground),
+              ),
+              const SizedBox(height: 4),
+              _SettingsActionRow(
+                icon: LucideIcons.refreshCw,
+                iconColor: glass.primary,
+                title: _checkingUpdate ? 'Đang kiểm tra cập nhật...' : 'Kiểm tra cập nhật mới',
+                subtitle:
+                    'Phiên bản ${_installedVersion?.displayLabel ?? 'v1.0.2'} · ${AppUpdateService.githubOwner}/${AppUpdateService.githubRepo}',
+                trailing: _checkingUpdate
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : StatusPill(
+                        label: availableUpdate != null ? availableUpdate.tagName : 'Mới nhất',
+                        tone: availableUpdate != null ? StatusTone.primary : StatusTone.neutral,
+                      ),
+                onTap: _checkingUpdate ? null : _checkUpdates,
+              ),
+              Divider(height: 1, color: glass.border),
+              _SettingsActionRow(
+                icon: LucideIcons.sparkles,
+                iconColor: glass.muted,
+                title: 'Xem lại Intro Liquid Glass',
+                subtitle: 'Mở lại màn hình giới thiệu phong cách giao diện',
+                onTap: () => _updateThemeSettings(settings.copyWith(hasSeenIntro: false)),
               ),
             ],
           ),
@@ -1051,12 +1336,14 @@ class _SectionTab extends StatelessWidget {
   final String label;
   final IconData icon;
   final bool selected;
+  final bool showBadge;
   final VoidCallback onTap;
 
   const _SectionTab({
     required this.label,
     required this.icon,
     required this.selected,
+    this.showBadge = false,
     required this.onTap,
   });
 
@@ -1076,10 +1363,28 @@ class _SectionTab extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                icon,
-                size: 14,
-                color: selected ? glass.primaryForeground : glass.muted,
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    icon,
+                    size: 14,
+                    color: selected ? glass.primaryForeground : glass.muted,
+                  ),
+                  if (showBadge)
+                    Positioned(
+                      right: -4,
+                      top: -2,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: glass.error,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(width: 5),
               Flexible(
@@ -1143,11 +1448,13 @@ class _ModeTab extends StatelessWidget {
 
 class _GlassChoicePill extends StatelessWidget {
   final String label;
+  final double height;
   final bool selected;
   final VoidCallback onTap;
 
   const _GlassChoicePill({
     required this.label,
+    this.height = 36,
     required this.selected,
     required this.onTap,
   });
@@ -1162,7 +1469,7 @@ class _GlassChoicePill extends StatelessWidget {
         borderRadius: BorderRadius.circular(11),
         onTap: onTap,
         child: Container(
-          height: 36,
+          height: height,
           padding: const EdgeInsets.symmetric(horizontal: 8),
           alignment: Alignment.center,
           decoration: BoxDecoration(
@@ -1181,6 +1488,75 @@ class _GlassChoicePill extends StatelessWidget {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsActionRow extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final String subtitle;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  const _SettingsActionRow({
+    required this.icon,
+    required this.iconColor,
+    required this.title,
+    required this.subtitle,
+    this.trailing,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = context.glass;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: iconColor.withValues(alpha: glass.isDark ? 0.18 : 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, size: 17, color: iconColor),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: glass.foreground,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: glass.muted),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            trailing ?? Icon(LucideIcons.chevronRight, size: 16, color: glass.muted),
+          ],
         ),
       ),
     );

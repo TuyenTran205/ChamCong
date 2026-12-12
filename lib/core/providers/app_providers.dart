@@ -1,4 +1,5 @@
 import 'package:cham_cong/core/database/app_database.dart';
+import 'package:cham_cong/core/services/app_update_service.dart';
 import 'package:cham_cong/core/services/notification_service.dart';
 import 'package:cham_cong/core/theme/liquid_glass_theme.dart';
 import 'package:cham_cong/features/attendance/data/local_attendance_repository.dart';
@@ -45,6 +46,24 @@ final liquidGlassPaletteProvider = Provider<LiquidGlassPalette>((ref) {
     glassOpacity: settings.glassOpacity,
   );
 });
+
+class AvailableUpdateNotifier extends Notifier<ReleaseUpdateInfo?> {
+  @override
+  ReleaseUpdateInfo? build() => null;
+
+  void setUpdate(ReleaseUpdateInfo? info) {
+    state = info;
+  }
+
+  void clear() {
+    state = null;
+  }
+}
+
+final availableUpdateProvider =
+    NotifierProvider<AvailableUpdateNotifier, ReleaseUpdateInfo?>(
+  AvailableUpdateNotifier.new,
+);
 
 class SelectedMonthNotifier extends Notifier<DateTime> {
   @override

@@ -356,6 +356,14 @@ void main() {
 
       final restoredLogs = await attendanceRepo.watchLogsForCycle(cycle.id).first;
       expect(restoredLogs.map((e) => e.workDate), ['2026-12-03']);
+
+      // Invalid/empty backup must fail before wiping current DB records
+      await expectLater(
+        settingsRepo.importAllFromJson('{"app_settings": [], "work_cycles": []}'),
+        throwsA(isA<FormatException>()),
+      );
+      final stillIntact = await attendanceRepo.watchLogsForCycle(cycle.id).first;
+      expect(stillIntact.map((e) => e.workDate), ['2026-12-03']);
     });
   });
 

@@ -1,4 +1,5 @@
 import 'package:cham_cong/core/providers/app_providers.dart';
+import 'package:cham_cong/core/services/app_update_service.dart';
 import 'package:cham_cong/core/theme/liquid_glass_theme.dart';
 import 'package:cham_cong/core/utils/category_icons.dart';
 import 'package:cham_cong/core/utils/formatters.dart';
@@ -33,6 +34,7 @@ class OverviewScreen extends ConsumerWidget {
     final categories = ref.watch(categoriesProvider).value ?? [];
     final settings = ref.watch(appSettingsProvider).value;
     final summary = ref.watch(cashflowSummaryProvider);
+    final availableUpdate = ref.watch(availableUpdateProvider);
 
     if (cycle == null || summary == null || settings == null) {
       return const Center(child: CircularProgressIndicator());
@@ -107,6 +109,53 @@ class OverviewScreen extends ConsumerWidget {
           ],
         ),
         const SizedBox(height: 10),
+
+        if (availableUpdate != null) ...[
+          GlassCard(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            onTap: () => showAppUpdateDialog(context, availableUpdate),
+            child: Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: glass.primaryLight,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(LucideIcons.download, size: 17, color: glass.primary),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Có bản cập nhật mới ${availableUpdate.tagName}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: glass.foreground,
+                        ),
+                      ),
+                      Text(
+                        'Chạm để tải & cập nhật trực tiếp, giữ nguyên dữ liệu',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: glass.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                StatusPill(label: 'Cập nhật', tone: StatusTone.primary),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
 
         // Card 1: Compact Attendance Progress (flattened, no nested borders)
         GlassCard(

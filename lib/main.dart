@@ -76,6 +76,7 @@ class MainShell extends ConsumerStatefulWidget {
 class _MainShellState extends ConsumerState<MainShell> {
   int _tabIndex = 0;
   bool _startupSynced = false;
+  String? _notifiedUpdateTag;
 
   @override
   void initState() {
@@ -93,7 +94,17 @@ class _MainShellState extends ConsumerState<MainShell> {
 
     final update = await AppUpdateService.checkLatestRelease();
     if (update != null && mounted) {
-      await showAppUpdateDialog(context, update);
+      ref.read(availableUpdateProvider.notifier).setUpdate(update);
+      if (_notifiedUpdateTag != update.tagName) {
+        _notifiedUpdateTag = update.tagName;
+        await notif.showUpdateAvailableNotification(
+          tagName: update.tagName,
+          releaseNotes: update.releaseNotes,
+        );
+      }
+      if (mounted) {
+        await showAppUpdateDialog(context, update);
+      }
     }
   }
 
@@ -191,6 +202,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                         icon: LucideIcons.slidersHorizontal,
                         label: 'Cài đặt',
                         selected: _tabIndex == 3,
+                        showBadge: ref.watch(availableUpdateProvider) != null,
                         onTap: () => setState(() => _tabIndex = 3),
                       ),
                     ],
@@ -209,12 +221,14 @@ class _LiquidGlassNavItem extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool selected;
+  final bool showBadge;
   final VoidCallback onTap;
 
   const _LiquidGlassNavItem({
     required this.icon,
     required this.label,
     required this.selected,
+    this.showBadge = false,
     required this.onTap,
   });
 
@@ -254,7 +268,29 @@ class _LiquidGlassNavItem extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 20, color: color),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(icon, size: 20, color: color),
+                  if (showBadge)
+                    Positioned(
+                      right: -4,
+                      top: -2,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: glass.error,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: glass.isDark ? const Color(0xFF14192D) : Colors.white,
+                            width: 1.2,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
               const SizedBox(height: 3),
               Text(
                 label,

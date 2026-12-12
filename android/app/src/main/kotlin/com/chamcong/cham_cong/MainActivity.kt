@@ -1,5 +1,6 @@
 package com.chamcong.cham_cong
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -14,11 +15,15 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.nio.charset.StandardCharsets
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val ICON_CHANNEL = "com.chamcong/app_icon"
         private const val UPDATER_CHANNEL = "com.chamcong/app_updater"
+        private const val BACKUP_CHANNEL = "com.chamcong/backup_files"
+        private const val REQ_CREATE_BACKUP = 4101
+        private const val REQ_OPEN_BACKUP = 4102
 
         private val ALIAS_MAP = mapOf(
             "pastel_mist" to "com.chamcong.cham_cong.LauncherPastelMist",
@@ -29,6 +34,9 @@ class MainActivity : FlutterActivity() {
             "obsidian_emerald" to "com.chamcong.cham_cong.LauncherObsidianEmerald",
         )
     }
+
+    private var pendingBackupResult: MethodChannel.Result? = null
+    private var pendingBackupContent: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,6 +121,85 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BACKUP_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "saveJsonFile" -> {
+                        val fileName = call.argument<String>("fileName") ?: "timekeeping_backup.json"
+                        val content = call.argument<String>("content") ?: ""
+                        pendingBackupResult?.success(false)
+                        pendingBackupResult = result
+                        pendingBackupContent = content
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_TITLE, fileName)
+                        }
+                        startActivityForResult(intent, REQ_CREATE_BACKUP)
+                    }
+                    "openJsonFile" -> {
+                        pendingBackupResult?.success(null)
+                        pendingBackupResult = result
+                        pendingBackupContent = null
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf("application/json", "text/plain", "application/octet-stream"),
+                            )
+                        }
+                        startActivityForResult(intent, REQ_OPEN_BACKUP)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        when (requestCode) {
+            REQ_CREATE_BACKUP -> {
+                val res = pendingBackupResult
+                val payload = pendingBackupContent
+                pendingBackupResult = null
+                pendingBackupContent = null
+                val uri = data?.data
+                if (resultCode == Activity.RESULT_OK && uri != null && payload != null) {
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(payload.toByteArray(StandardCharsets.UTF_8))
+                            stream.flush()
+                        }
+                        res?.success(true)
+                    } catch (e: Exception) {
+                        res?.error("WRITE_FAILED", e.message, null)
+                    }
+                } else {
+                    res?.success(false)
+                }
+            }
+            REQ_OPEN_BACKUP -> {
+                val res = pendingBackupResult
+                pendingBackupResult = null
+                pendingBackupContent = null
+                val uri = data?.data
+                if (resultCode == Activity.RESULT_OK && uri != null) {
+                    try {
+                        val text = contentResolver.openInputStream(uri)?.use { stream ->
+                            stream.bufferedReader(StandardCharsets.UTF_8).readText()
+                        }
+                        res?.success(text)
+                    } catch (e: Exception) {
+                        res?.error("READ_FAILED", e.message, null)
+                    }
+                } else {
+                    res?.success(null)
+                }
+            }
+            else -> super.onActivityResult(requestCode, resultCode, data)
+        }
     }
 
     private fun readInstalledVersion(): Map<String, Any> {
